@@ -5,6 +5,7 @@ import asyncio
 from collections import defaultdict
 from datetime import datetime
 from core.logger import get_logger
+from datetime import datetime, timedelta, timezone
 
 class DB_Manager:
     def __init__(self, underlying: str, db_type: str):
@@ -205,3 +206,221 @@ class DB_Manager:
                 self.log.info("Base de datos cerrada y .wal consolidado.")
             except Exception:
                 pass
+
+    def _get_timestamp_tables(self, table_name: str | None = None) -> list[str]:
+        """Devuelve las tablas de datos que tienen columna `timestamp`."""
+        control_tables = {"vision_sync_log", "export_log", "ingested_files"}
+        candidates = (
+            [table_name]
+            if table_name
+            else [
+                r[0]
+                for r in self.con.execute("SHOW TABLES;").fetchall()
+                if r[0] not in control_tables
+            ]
+        )
+
+        valid = []
+        for tbl in candidates:
+            cols = [r[0] for r in self.con.execute(f"DESCRIBE {tbl};").fetchall()]
+            if "timestamp" in cols:
+                valid.append(tbl)
+        return valid
+
+    def get_missing_days(
+        self, default_days: int = 7, table_name: str | None = None
+    ) -> list[datetime]:
+        """
+        Devuelve las fechas UTC pendientes hasta ayer mirando MAX(timestamp) en las tablas reales.
+        Si hay varias tablas con datos, parte de la mas atrasada para no dejar huecos.
+        """
+        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        yesterday = today - timedelta(days=1)
+
+        max_dates: list[datetime] = []
+        for tbl in self._get_timestamp_tables(table_name):
+            res = self.con.execute(f"SELECT MAX(timestamp) FROM {tbl};").fetchone()
+            if res and res[0] is not None:
+                dt = datetime.fromtimestamp(res[0] / 1000.0, tz=timezone.utc).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                max_dates.append(dt)
+
+        if max_dates:
+            start_date = min(max_dates) + timedelta(days=1)
+        else:
+            start_date = today - timedelta(days=default_days)
+
+        dates = []
+        cur = start_date
+        while cur <= yesterday:
+            dates.append(cur)
+            cur += timedelta(days=1)
+        return dates
+
+    def get_oldest_ingested_day(self, table_name: str | None = None) -> datetime | None:
+        """Devuelve la fecha UTC mas antigua mirando MIN(timestamp) en las tablas reales."""
+        min_dates: list[datetime] = []
+        for tbl in self._get_timestamp_tables(table_name):
+            res = self.con.execute(f"SELECT MIN(timestamp) FROM {tbl};").fetchone()
+            if res and res[0] is not None:
+                dt = datetime.fromtimestamp(res[0] / 1000.0, tz=timezone.utc).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                min_dates.append(dt)
+
+        return min(min_dates) if min_dates else None
+
+    def reset_vision_day(self, date_obj: datetime, table_name: str | None = None):
+        """Elimina los datos de un dia UTC concreto en las tablas reales (y limpia vision_sync_log)."""
+        date_str = date_obj.strftime("%Y-%m-%d")
+        day_start = date_obj.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=timezone.utc)
+        start_ms = int(day_start.timestamp() * 1000)
+        end_ms = int((day_start + timedelta(days=1)).timestamp() * 1000)
+
+        tables = self._get_timestamp_tables(table_name)
+
+        self.con.execute("BEGIN TRANSACTION;")
+        try:
+            for tbl in tables:
+                self.con.execute(
+                    f"DELETE FROM {tbl} WHERE timestamp >= ? AND timestamp < ?;",
+                    [start_ms, end_ms],
+                )
+            self.con.execute("DELETE FROM vision_sync_log WHERE date_str = ?;", [date_str])
+            self.con.execute("COMMIT;")
+            self.log.info(f"[VISION RESET] Dia {date_str} limpiado ({len(tables)} tablas) para re-descarga.")
+        except Exception:
+            self.con.execute("ROLLBACK;")
+            raise
+
+    def get_day_gaps_summary(
+        self,
+        table_name: str | None = None,
+        up_to_yesterday: bool = True,
+        from_vision_log: bool = True,
+        verbose: bool = True,
+    ) -> dict[str, dict]:
+        """
+        Analiza huecos (gaps) de dias UTC por tabla y agrupa los dias faltantes consecutivos en rangos.
+        - from_vision_log=True: consulta `vision_sync_log` (muy rapido, ideal para Binance Vision).
+        - from_vision_log=False: consulta directamente `timestamp` en cada tabla (ideal para live/Deribit).
+        """
+        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        yesterday = today - timedelta(days=1)
+
+        if from_vision_log:
+            if table_name:
+                tables = [table_name]
+            else:
+                tables = [
+                    r[0]
+                    for r in self.con.execute(
+                        "SELECT DISTINCT table_name FROM vision_sync_log ORDER BY table_name;"
+                    ).fetchall()
+                ]
+        else:
+            if table_name:
+                tables = [table_name]
+            else:
+                tables = [
+                    r[0]
+                    for r in self.con.execute("SHOW TABLES;").fetchall()
+                    if r[0] not in ("vision_sync_log", "export_log", "ingested_files")
+                ]
+
+        summary: dict[str, dict] = {}
+
+        for tbl in tables:
+            if from_vision_log:
+                rows = self.con.execute(
+                    "SELECT DISTINCT date_str FROM vision_sync_log WHERE table_name = ? ORDER BY date_str;",
+                    [tbl],
+                ).fetchall()
+                present_strs = {r[0] for r in rows if r[0]}
+            else:
+                cols = [r[0] for r in self.con.execute(f"DESCRIBE {tbl};").fetchall()]
+                if "timestamp" not in cols:
+                    continue
+                rows = self.con.execute(
+                    f"""
+                    SELECT DISTINCT strftime(to_timestamp(timestamp / 1000.0), '%Y-%m-%d')
+                    FROM {tbl}
+                    WHERE timestamp IS NOT NULL;
+                    """
+                ).fetchall()
+                present_strs = {r[0] for r in rows if r[0]}
+
+            if not present_strs:
+                summary[tbl] = {
+                    "min_date": None,
+                    "max_date": None,
+                    "present_days": 0,
+                    "missing_days": 0,
+                    "gaps": [],
+                }
+                continue
+
+            sorted_dates = sorted(
+                datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                for d in present_strs
+            )
+            start_dt = sorted_dates[0]
+            end_dt = max(sorted_dates[-1], yesterday) if up_to_yesterday else sorted_dates[-1]
+
+            missing: list[datetime] = []
+            cur = start_dt
+            while cur <= end_dt:
+                if cur.strftime("%Y-%m-%d") not in present_strs:
+                    missing.append(cur)
+                cur += timedelta(days=1)
+
+            # Agrupar dias faltantes consecutivos en rangos (inicio, fin, num_dias)
+            gaps: list[str] = []
+            if missing:
+                run_start = missing[0]
+                run_prev = missing[0]
+                for d in missing[1:]:
+                    if (d - run_prev).days == 1:
+                        run_prev = d
+                    else:
+                        count = (run_prev - run_start).days + 1
+                        gaps.append(
+                            f"{run_start:%Y-%m-%d}"
+                            if count == 1
+                            else f"{run_start:%Y-%m-%d} -> {run_prev:%Y-%m-%d} ({count}d)"
+                        )
+                        run_start = run_prev = d
+                count = (run_prev - run_start).days + 1
+                gaps.append(
+                    f"{run_start:%Y-%m-%d}"
+                    if count == 1
+                    else f"{run_start:%Y-%m-%d} -> {run_prev:%Y-%m-%d} ({count}d)"
+                )
+
+            summary[tbl] = {
+                "min_date": start_dt.strftime("%Y-%m-%d"),
+                "max_date": sorted_dates[-1].strftime("%Y-%m-%d"),
+                "present_days": len(present_strs),
+                "missing_days": len(missing),
+                "gaps": gaps,
+            }
+
+        if verbose:
+            mode = "VISION_LOG" if from_vision_log else "RAW_TABLES"
+            print(f"\n=== GAPS SUMMARY [{self.exchange.upper()} {self.underlying} {self.db_type}] ({mode}) ===")
+            if not summary:
+                print("  (Sin tablas con registros)")
+            for tbl, info in summary.items():
+                if not info["min_date"]:
+                    print(f"  - {tbl}: sin datos")
+                    continue
+                status = "COMPLETO" if info["missing_days"] == 0 else f"FALTAN {info['missing_days']}d"
+                print(
+                    f"  - {tbl}: {info['min_date']} .. {info['max_date']} "
+                    f"({info['present_days']}d presentes | {status})"
+                )
+                if info["gaps"]:
+                    print(f"      Gaps: {', '.join(info['gaps'])}")
+
+        return summary
