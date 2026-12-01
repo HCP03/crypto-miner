@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 class DB_Manager:
     def __init__(self, underlying: str, db_type: str):
+        self.MIN_VALID_TS_MS = int(datetime(2017, 1, 1, tzinfo=timezone.utc).timestamp() * 1000) #para la descarga de vision, 2017 qye es cuando se fundó binance
         self.underlying = underlying.upper()
         self.db_type = db_type
         self.log = get_logger(f"{self.db_type.upper()}-{self.underlying}")
@@ -22,7 +23,9 @@ class DB_Manager:
         os.makedirs(base_path, exist_ok=True)
 
         self.con = db.connect(self.DB_path)
-        self.con.execute("PRAGMA memory_limit='4GB';")
+        self.con = db.connect(self.DB_path)
+        self.con.execute("PRAGMA memory_limit='2GB';")
+        self.con.execute("PRAGMA threads=2;")
         os.makedirs(f"{self.data_dir}/tmp_duckdb", exist_ok=True)
         self.con.execute(f"PRAGMA temp_directory='{self.data_dir}/tmp_duckdb';")
 
@@ -228,41 +231,70 @@ class DB_Manager:
         return valid
 
     def get_missing_days(
-        self, default_days: int = 7, table_name: str | None = None
+        self,
+        default_days: int = 7,
+        table_name: str | None = None,
+        include_gaps: bool = False,
     ) -> list[datetime]:
         """
-        Devuelve las fechas UTC pendientes hasta ayer mirando MAX(timestamp) en las tablas reales.
-        Si hay varias tablas con datos, parte de la mas atrasada para no dejar huecos.
+        Devuelve las fechas UTC pendientes hasta ayer mirando las tablas reales.
+        - include_gaps=False: rapido, solo desde MAX(timestamp)+1 hasta ayer (para --uptodate).
+        - include_gaps=True: escanea desde MIN(timestamp) hasta ayer e incluye huecos internos (para --fill-gaps).
         """
         today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         yesterday = today - timedelta(days=1)
+        tables = self._get_timestamp_tables(table_name)
 
-        max_dates: list[datetime] = []
-        for tbl in self._get_timestamp_tables(table_name):
-            res = self.con.execute(f"SELECT MAX(timestamp) FROM {tbl};").fetchone()
-            if res and res[0] is not None:
-                dt = datetime.fromtimestamp(res[0] / 1000.0, tz=timezone.utc).replace(
-                    hour=0, minute=0, second=0, microsecond=0
-                )
-                max_dates.append(dt)
+        if not include_gaps:
+            max_dates: list[datetime] = []
+            for tbl in tables:
+                res = self.con.execute(
+                    f"SELECT MAX(timestamp) FROM {tbl} WHERE timestamp >= 1483228800000;"
+                ).fetchone()
+                if res and res[0] is not None:
+                    dt = datetime.fromtimestamp(res[0] / 1000.0, tz=timezone.utc).replace(
+                        hour=0, minute=0, second=0, microsecond=0
+                    )
+                    max_dates.append(dt)
 
-        if max_dates:
-            start_date = min(max_dates) + timedelta(days=1)
-        else:
-            start_date = today - timedelta(days=default_days)
+            start_date = (min(max_dates) + timedelta(days=1)) if max_dates else (today - timedelta(days=default_days))
+            dates = []
+            cur = start_date
+            while cur <= yesterday:
+                dates.append(cur)
+                cur += timedelta(days=1)
+            return dates
 
-        dates = []
-        cur = start_date
-        while cur <= yesterday:
-            dates.append(cur)
-            cur += timedelta(days=1)
-        return dates
+        missing_set: set[datetime] = set()
+        for tbl in tables:
+            rows = self.con.execute(
+                f"""
+                SELECT DISTINCT (timestamp // 86400000) AS day_idx
+                FROM {tbl}
+                WHERE timestamp >= 1483228800000;
+                """
+            ).fetchall()
+            present_days = {r[0] for r in rows if r[0] is not None}
+            if not present_days:
+                continue
+
+            min_day = min(present_days)
+            yesterday_idx = int(yesterday.timestamp() // 86400)
+            max_day = max(max(present_days), yesterday_idx)
+
+            for day_idx in range(min_day, max_day + 1):
+                if day_idx not in present_days:
+                    missing_set.add(datetime.fromtimestamp(day_idx * 86400, tz=timezone.utc))
+
+        return sorted(missing_set)
 
     def get_oldest_ingested_day(self, table_name: str | None = None) -> datetime | None:
-        """Devuelve la fecha UTC mas antigua mirando MIN(timestamp) en las tablas reales."""
+        """Devuelve la fecha UTC mas antigua mirando MIN(timestamp) valido (>= 2017 en ms)."""
         min_dates: list[datetime] = []
         for tbl in self._get_timestamp_tables(table_name):
-            res = self.con.execute(f"SELECT MIN(timestamp) FROM {tbl};").fetchone()
+            res = self.con.execute(
+                f"SELECT MIN(timestamp) FROM {tbl} WHERE timestamp >= {self.MIN_VALID_TS_MS};"
+            ).fetchone()
             if res and res[0] is not None:
                 dt = datetime.fromtimestamp(res[0] / 1000.0, tz=timezone.utc).replace(
                     hour=0, minute=0, second=0, microsecond=0
@@ -270,7 +302,7 @@ class DB_Manager:
                 min_dates.append(dt)
 
         return min(min_dates) if min_dates else None
-
+    
     def reset_vision_day(self, date_obj: datetime, table_name: str | None = None):
         """Elimina los datos de un dia UTC concreto en las tablas reales (y limpia vision_sync_log)."""
         date_str = date_obj.strftime("%Y-%m-%d")
@@ -298,7 +330,7 @@ class DB_Manager:
         self,
         table_name: str | None = None,
         up_to_yesterday: bool = True,
-        from_vision_log: bool = True,
+        from_vision_log: bool = False,
         verbose: bool = True,
     ) -> dict[str, dict]:
         """
@@ -344,12 +376,16 @@ class DB_Manager:
                     continue
                 rows = self.con.execute(
                     f"""
-                    SELECT DISTINCT strftime(to_timestamp(timestamp / 1000.0), '%Y-%m-%d')
+                    SELECT DISTINCT (timestamp // 86400000) AS day_idx
                     FROM {tbl}
-                    WHERE timestamp IS NOT NULL;
+                    WHERE timestamp >= {self.MIN_VALID_TS_MS};
                     """
                 ).fetchall()
-                present_strs = {r[0] for r in rows if r[0]}
+                present_strs = {
+                    datetime.fromtimestamp(r[0] * 86400, tz=timezone.utc).strftime("%Y-%m-%d")
+                    for r in rows
+                    if r[0] is not None
+                }
 
             if not present_strs:
                 summary[tbl] = {

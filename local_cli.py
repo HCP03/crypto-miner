@@ -4,11 +4,11 @@ import os
 import subprocess
 
 from local_ingest.vm_sync import run_vm_sync
-from local_ingest.vision_runner import run_vision_sync, run_vision_backfill
+from local_ingest.vision_runner import run_vision_sync, run_vision_backfill, run_vision_fill_gaps
+
 from markets.futures.futuresDB import futures_DB
 from markets.spot.spotDB import Spot_DB
 from markets.options.optionsDB import Options_DB
-
 
 def run_gaps_report(
     symbol: str = "BTC",
@@ -52,6 +52,8 @@ def main():
 
     # 2. Historicos de Binance Vision (normal, --uptodate o --backfill)
     p_vis = sub.add_parser("vision", help="Descarga historicos diarios de Binance Vision a DuckDB")
+    p_vis.add_argument("--fill-gaps", action="store_true", help="Descarga unicamente los dias faltantes detectados en DuckDB")
+    p_vis.add_argument("--table", default=None, help="Filtrar una tabla concreta al usar --fill-gaps")
     p_vis.add_argument("--symbol", default="BTC")
     p_vis.add_argument("--days", type=int, default=3)
     p_vis.add_argument("--market", choices=["futures", "spot"], action="append")
@@ -84,7 +86,15 @@ def main():
         run_vm_sync(targets=args.vm, dry_run=args.dry_run)
 
     elif args.cmd == "vision":
-        if args.backfill:
+        if args.fill_gaps:
+            asyncio.run(
+                run_vision_fill_gaps(
+                    symbol=args.symbol,
+                    markets=args.market,
+                    table=args.table,
+                )
+            )
+        elif args.backfill:
             asyncio.run(
                 run_vision_backfill(
                     symbol=args.symbol,
