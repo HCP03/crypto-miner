@@ -36,6 +36,9 @@ crypto-miner/
     ├── exports/                # Archivos .jsonl.gz listos para sincronizar (ignora *.tmp)
     └── logs/                   # Logs rotativos del contenedor (collector.log)
 
+
+
+
 ```
 
 ## Despliegue Inicial en una VM
@@ -47,6 +50,9 @@ cd ~
 git clone --depth 1 -b refactor_vm https://github.com/HCP03/crypto-miner.git
 cd crypto-miner
 
+
+
+
 ```
 
 ### 2. Crear carpetas de volúmenes con tu usuario
@@ -55,6 +61,9 @@ Es importante crearlas **antes** de levantar Docker para evitar que el contenedo
 
 ```
 mkdir -p exports logs
+
+
+
 
 ```
 
@@ -71,6 +80,9 @@ docker compose --profile binance up -d --build
 # VM USA (Deribit)
 docker compose --profile deribit up -d --build
 
+
+
+
 ```
 
 ### 2. Parar el recolector limpiamente
@@ -84,6 +96,9 @@ docker compose --profile binance down --timeout 20
 # VM USA (Deribit)
 docker compose --profile deribit down --timeout 20
 
+
+
+
 ```
 
 ### 3. Reiniciar sin recompilar
@@ -94,6 +109,9 @@ docker compose --profile binance restart
 
 # VM USA (Deribit)
 docker compose --profile deribit restart
+
+
+
 
 ```
 
@@ -106,6 +124,9 @@ docker compose --profile deribit ps
 
 # Monitorizar CPU y RAM en tiempo real (Ctrl + C para salir)
 docker stats
+
+
+
 
 ```
 
@@ -126,12 +147,18 @@ docker compose --profile binance logs -f -t --tail 50
 # Filtrar solo los volcados a disco ([FLUSH]) o errores
 docker compose --profile binance logs --tail 200 | grep -E "FLUSH|ERROR|WARNING"
 
+
+
+
 ```
 
 ### Logs en archivo rotativo
 
 ```
 tail -f ~/crypto-miner/logs/collector.log
+
+
+
 
 ```
 
@@ -143,6 +170,9 @@ ls -lh ~/crypto-miner/exports/ | tail -n 20
 
 # Ver espacio total ocupado por exports/
 du -sh ~/crypto-miner/exports/
+
+
+
 
 ```
 
@@ -161,6 +191,9 @@ docker compose --profile binance up -d --build
 # o
 docker compose --profile deribit up -d --build
 
+
+
+
 ```
 
 ## Mantenimiento y Solución de Problemas
@@ -170,6 +203,9 @@ docker compose --profile deribit up -d --build
 ```
 df -h
 du -sh ~/crypto-miner/* 2>/dev/null | sort -hr
+
+
+
 
 ```
 
@@ -189,6 +225,9 @@ sudo rm -rf /var/lib/snapd/cache/*
 sudo apt-get clean
 sudo journalctl --vacuum-size=50M
 
+
+
+
 ```
 
 ### Corregir permisos si `exports/` o `logs/` pertenecen a `root`
@@ -197,5 +236,8 @@ Si el pipeline `local_cli.py sync` falla al borrar archivos remotos por permisos
 
 ```
 sudo chown -R $USER:$USER ~/crypto-miner/exports ~/crypto-miner/logs
+
+
+
 
 ```
