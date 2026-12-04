@@ -159,7 +159,7 @@ async def run_deribit_worker(underlying: str = "BTC", snapshot_interval_min: int
                 url=WSDeribit.WS_URL,
                 parser_callback=WSDeribit.parse_trade,
                 handler_callback=trades_handler,
-                subscribe_msg=WSDeribit.build_subscribe_msg([f"trades.option.{underlying}.raw"])
+                subscribe_msg=WSDeribit.build_subscribe_msg([f"trades.option.{underlying}.100ms"])
             ), name="deribit_ws_trades"
         ),
         asyncio.create_task(
