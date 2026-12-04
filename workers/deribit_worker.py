@@ -90,28 +90,32 @@ async def select_active_liquidity_surface(underlying: str) -> list[str]:
 
 async def manage_deribit_tickers_ws(underlying: str, ticker_router_handler, rebalance_minutes: int = 30):
     while True:
-        symbols = await select_active_liquidity_surface(underlying)
-        if not symbols:
-            await asyncio.sleep(15)
-            continue
-
-        channels = [f"ticker.{sym}.100ms" for sym in symbols]
-        ws_task = asyncio.create_task(
-            WSClient.fetch(
-                url=WSDeribit.WS_URL,
-                parser_callback=WSDeribit.parse_ticker_to_binance_schema,
-                handler_callback=ticker_router_handler,
-                subscribe_msg=WSDeribit.build_subscribe_msg(channels)
-            )
-        )
         try:
-            await asyncio.sleep(rebalance_minutes * 60)
+            symbols = await select_active_liquidity_surface(underlying)
+            if not symbols:
+                await asyncio.sleep(15)
+                continue
+
+            channels = [f"ticker.{sym}.100ms" for sym in symbols]
+            ws_task = asyncio.create_task(
+                WSClient.fetch(
+                    url=WSDeribit.WS_URL,
+                    parser_callback=WSDeribit.parse_ticker_to_binance_schema,
+                    handler_callback=ticker_router_handler,
+                    subscribe_msg=WSDeribit.build_subscribe_msg(channels),
+                )
+            )
+            try:
+                await asyncio.sleep(rebalance_minutes * 60)
+            finally:
+                if not ws_task.done():
+                    ws_task.cancel()
+                    await asyncio.gather(ws_task, return_exceptions=True)
         except asyncio.CancelledError:
-            ws_task.cancel()
             break
-        finally:
-            if not ws_task.done():
-                ws_task.cancel()
+        except Exception as e:
+            print(f"[Deribit {underlying}] Error en rebalanceo de superficie: {e}. Reintentando en 15s...", flush=True)
+            await asyncio.sleep(15)
 
 
 async def _update_contracts(writer: StreamWriter, underlying: str):

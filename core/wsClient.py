@@ -58,6 +58,9 @@ class WSClient:
 
                         try:
                             data = json.loads(message)
+                            if isinstance(data, dict) and "error" in data:
+                                log.error(f"Error JSON-RPC en {tag}: {data['error']}")
+                                break
 
                             if (
                                 isinstance(data, dict)
