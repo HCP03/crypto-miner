@@ -41,17 +41,22 @@ class WSFutures(WSClient):
     async def stream_liquidations(cls, underlying: str, handler_callback):
         clean_sym = underlying.upper().replace("USDT", "")
         target_pair = f"{clean_sym}USDT"
-        url = f"wss://fstream.binance.com/ws/{target_pair.lower()}@forceOrder"
-        await cls.fetch(url, lambda d: cls.parse_liquidations(d, target_pair), handler_callback)
+        url = f"wss://fstream.binance.com/market/ws/{target_pair.lower()}@forceOrder"
+        await cls.fetch(
+            url,
+            lambda d: cls.parse_liquidations(d, target_pair),
+            handler_callback,
+            read_timeout=3600.0,
+        )
 
     @classmethod
     async def stream_agg_trades(cls, underlying: str, handler_callback):
         clean_sym = underlying.lower().replace("usdt", "")
-        url = f"wss://fstream.binance.com/ws/{clean_sym}usdt@aggTrade"
+        url = f"wss://fstream.binance.com/market/ws/{clean_sym}usdt@aggTrade"
         await cls.fetch(url, cls.parse_trade, handler_callback)
 
     @classmethod
     async def stream_diff_ob(cls, underlying: str, handler_callback):
         clean_sym = underlying.lower().replace("usdt", "")
-        url = f"wss://fstream.binance.com/ws/{clean_sym}usdt@depth"
+        url = f"wss://fstream.binance.com/market/ws/{clean_sym}usdt@depth"
         await cls.fetch(url, cls.parse_diff_ob, handler_callback)

@@ -1,15 +1,43 @@
 services:
-  miner:
+  binance:
     build: .
-    container_name: crypto_miner
+    image: crypto-miner:latest
+    container_name: crypto_miner_binance
+    profiles: ["binance"]
     restart: unless-stopped
+    user: "${UID:-1001}:${GID:-1001}"
+    environment:
+      WORKER_MODULE: "workers.binance_worker"
+      UNDERLYING: "${UNDERLYING:-BTC}"
+      ENABLE_FUTURES: "${ENABLE_FUTURES:-true}"
+      ENABLE_SPOT: "${ENABLE_SPOT:-true}"
+      ENABLE_OPTIONS: "${ENABLE_OPTIONS:-true}"
     volumes:
-      # Map host directories to container directories for persistence
       - ./data:/app/data
       - ./exports:/app/exports
       - ./logs:/app/logs
-      - ./workers/default_config.yaml:/app/config.yaml:ro
-    deploy:
-      resources:
-        limits:
-          memory: 1G # Prevents the container from crashing the VM if a memory leak occurs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  deribit:
+    build: .
+    image: crypto-miner:latest
+    container_name: crypto_miner_deribit
+    profiles: ["deribit"]
+    restart: unless-stopped
+    user: "${UID:-1001}:${GID:-1001}"
+    environment:
+      WORKER_MODULE: "workers.deribit_worker"
+      UNDERLYING: "${UNDERLYING:-BTC}"
+    volumes:
+      - ./data:/app/data
+      - ./exports:/app/exports
+      - ./logs:/app/logs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
