@@ -6,6 +6,52 @@ import duckdb
 
 class RoutineManager:
     @staticmethod
+    async def daily_purge_routine(db_manager, export_dir: str = "exports", prefix: str = ""):
+        """
+        Exporta las tablas de datos a Parquet cada medianoche UTC, 
+        las vacía y ejecuta VACUUM sin cerrar la conexión ni detener WebSockets.
+        """
+        os.makedirs(export_dir, exist_ok=True)
+
+        while True:
+            now = datetime.now(timezone.utc)
+            next_midnight = (now + timedelta(days=1)).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+            sleep_seconds = (next_midnight - now).total_seconds()
+            
+            if hasattr(db_manager, "log"):
+                db_manager.log.info(f"[{prefix.upper()}] Purga diaria programada en {int(sleep_seconds)}s (00:00 UTC)")
+
+            await asyncio.sleep(sleep_seconds)
+
+            try:
+                con = db_manager.con
+                date_str = datetime.now(timezone.utc).strftime("%Y%m%d")
+
+                tables = [
+                    r[0] for r in con.execute("SHOW TABLES;").fetchall() 
+                    if "log" not in r[0].lower()
+                ]
+
+                pfx = f"{prefix}_" if prefix else ""
+                for table in tables:
+                    # Ejemplo de nombre resultante: spot_BTC_trades_20261111.parquet
+                    file_name = f"{pfx}{db_manager.underlying}_{table}_{date_str}.parquet"
+                    out_path = os.path.join(export_dir, file_name)
+
+                    con.execute(f"COPY {table} TO '{out_path}' (FORMAT PARQUET, COMPRESSION ZSTD);")
+                    con.execute(f"DELETE FROM {table};")
+
+                con.execute("VACUUM;")
+
+                if hasattr(db_manager, "log"):
+                    db_manager.log.info(f"[{prefix.upper()}] Purga completada. Archivos en {export_dir}/")
+
+            except Exception as e:
+                if hasattr(db_manager, "log"):
+                    db_manager.log.error(f"[{prefix.upper()}] Error durante la purga en DuckDB: {e}")   
+    @staticmethod
     def get_first_greeks_date(underlying: str, fallback_date: datetime) -> datetime:
         data_dir = os.getenv("DATA_DIR", "data")
         exchange = os.getenv("EXCHANGE", "binance").lower()
