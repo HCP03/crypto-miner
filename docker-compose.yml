@@ -5,6 +5,7 @@ services:
     container_name: crypto_miner_binance
     profiles: ["binance"]
     restart: unless-stopped
+    user: "${UID:-1001}:${GID:-1001}"
     environment:
       WORKER_MODULE: "workers.binance_worker"
       UNDERLYING: "${UNDERLYING:-BTC}"
@@ -27,6 +28,7 @@ services:
     container_name: crypto_miner_deribit
     profiles: ["deribit"]
     restart: unless-stopped
+    user: "${UID:-1001}:${GID:-1001}"
     environment:
       WORKER_MODULE: "workers.deribit_worker"
       UNDERLYING: "${UNDERLYING:-BTC}"
