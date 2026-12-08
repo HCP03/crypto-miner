@@ -42,6 +42,36 @@ SCHEMAS = {
     },
 }
 
+EXCHANGE_SCHEMAS = {
+    "deribit": {
+        "options": {
+            "griegas": [
+                "symbol", "markPrice", "bidIV", "askIV", "markIV",
+                "delta", "theta", "gamma", "vega", "timestamp",
+            ],
+            "block_rfq_trades": [
+                "id", "timestamp", "combo_id", "direction", "amount",
+                "price", "mark_price", "legs", "hedge", "index_prices",
+            ],
+        },
+        "futures": {
+            "open_interest": ["openInterest", "timestamp", "oi_value"],
+            "trades": ["symbol", "price", "qty", "quoteQty", "timestamp", "taker"],
+            "liquidations": ["symbol", "side", "liquidation_type", "price", "qty", "quoteQty", "timestamp"],
+        },
+    },
+}
+
+
+def resolve_schema(exchange: str, db_type: str, table_name: str) -> list[str] | None:
+    """Resuelve columnas priorizando el override del exchange y cayendo al esquema base."""
+    ex = exchange.lower()
+    db = db_type.lower()
+    return (
+        EXCHANGE_SCHEMAS.get(ex, {}).get(db, {}).get(table_name)
+        or SCHEMAS.get(db, {}).get(table_name)
+    )
+
 
 class StreamWriter:
     def __init__(
@@ -99,7 +129,7 @@ class StreamWriter:
         batch = rows[:]
         rows.clear()
 
-        cols = SCHEMAS.get(self.db_type, {}).get(table_name)
+        cols = resolve_schema(self.exchange, self.db_type, table_name)
         ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         fname = f"{self.underlying}_{self.db_type}_{table_name}_{ts_tag}.jsonl.gz"
         final_path = os.path.join(self.export_dir, fname)
@@ -108,7 +138,13 @@ class StreamWriter:
         try:
             with gzip.open(tmp_path, "wt", encoding="utf-8", compresslevel=6) as f:
                 if cols:
+                    expected_len = len(cols)
                     for row in batch:
+                        if len(row) != expected_len:
+                            self.log.warning(
+                                f"[SCHEMA MISMATCH] {self.exchange}.{self.db_type}.{table_name}: "
+                                f"esperadas {expected_len} cols, recibidas {len(row)}"
+                            )
                         f.write(json.dumps(dict(zip(cols, row)), separators=(",", ":")) + "\n")
                 else:
                     for row in batch:

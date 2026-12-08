@@ -32,6 +32,10 @@ services:
     environment:
       WORKER_MODULE: "workers.deribit_worker"
       UNDERLYING: "${UNDERLYING:-BTC}"
+      ENABLE_FUTURES: "${ENABLE_FUTURES:-true}"
+      ENABLE_OPTIONS: "${ENABLE_OPTIONS:-true}"
+      ENABLE_BLOCK_RFQ: "${ENABLE_BLOCK_RFQ:-true}"
+      DERIBIT_FUTURES_ONLY_PERP: "${DERIBIT_FUTURES_ONLY_PERP:-true}"
     volumes:
       - ./data:/app/data
       - ./exports:/app/exports
