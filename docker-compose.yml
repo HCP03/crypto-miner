@@ -1,35 +1,17 @@
-services:
-  binance:
-    build: .
-    image: crypto-miner:latest
-    container_name: crypto_miner_binance
-    profiles: ["binance"]
-    restart: unless-stopped
-    environment:
-      WORKER_MODULE: "workers.binance_worker"
-      UNDERLYING: "${UNDERLYING:-BTC}"
-      ENABLE_FUTURES: "${ENABLE_FUTURES:-true}"
-      ENABLE_SPOT: "${ENABLE_SPOT:-true}"
-      ENABLE_OPTIONS: "${ENABLE_OPTIONS:-true}"
-    volumes:
-      - ./data:/app/data
-      - ./exports:/app/exports
-      - ./logs:/app/logs
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  deribit:
+deribit:
     build: .
     image: crypto-miner:latest
     container_name: crypto_miner_deribit
     profiles: ["deribit"]
     restart: unless-stopped
+    user: "${UID:-1001}:${GID:-1001}"
     environment:
       WORKER_MODULE: "workers.deribit_worker"
       UNDERLYING: "${UNDERLYING:-BTC}"
+      ENABLE_FUTURES: "${ENABLE_FUTURES:-true}"
+      ENABLE_OPTIONS: "${ENABLE_OPTIONS:-true}"
+      ENABLE_BLOCK_RFQ: "${ENABLE_BLOCK_RFQ:-true}"
+      DERIBIT_FUTURES_ONLY_PERP: "${DERIBIT_FUTURES_ONLY_PERP:-false}"
     volumes:
       - ./data:/app/data
       - ./exports:/app/exports

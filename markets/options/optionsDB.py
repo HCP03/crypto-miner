@@ -1,9 +1,21 @@
+import os
 from core.db import DB_Manager
+
 
 class Options_DB(DB_Manager):
     def __init__(self, underlying: str):
         super().__init__(underlying, db_type="options")
-    
+
+    def _is_deribit(self) -> bool:
+        ex = getattr(self, "exchange", os.getenv("EXCHANGE", "binance"))
+        return str(ex).lower() == "deribit"
+
+    def _get_table_columns(self, table_name: str) -> set[str]:
+        tables = {r[0].lower() for r in self.con.execute("SHOW TABLES;").fetchall()}
+        if table_name.lower() not in tables:
+            return set()
+        return {r[0] for r in self.con.execute(f"DESCRIBE {table_name};").fetchall()}
+
     def create_tables(self):
         self.con.execute(
             """
@@ -57,30 +69,70 @@ class Options_DB(DB_Manager):
                 price DOUBLE,
                 qty DOUBLE,
                 quoteQty DOUBLE,
-                side INTEGER, 
+                side INTEGER,
                 block VARCHAR,
                 PRIMARY KEY (symbol, timestamp, price, qty, side)
             );"""
         )
-        self.con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS griegas (
-                symbol VARCHAR,
-                markPrice DOUBLE,
-                bidIV DOUBLE,
-                askIV DOUBLE,
-                markIV DOUBLE,
-                delta DOUBLE,
-                theta DOUBLE,
-                gamma DOUBLE,
-                vega DOUBLE,
-                highPriceLimit DOUBLE,
-                lowPriceLimit DOUBLE,
-                riskFreeInterest DOUBLE,
-                timestamp BIGINT,
-                PRIMARY KEY (symbol, timestamp)
-            );"""
-        )
+
+        if self._is_deribit():
+            self.con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS griegas (
+                    symbol VARCHAR,
+                    markPrice DOUBLE,
+                    bidIV DOUBLE,
+                    askIV DOUBLE,
+                    markIV DOUBLE,
+                    delta DOUBLE,
+                    theta DOUBLE,
+                    gamma DOUBLE,
+                    vega DOUBLE,
+                    timestamp BIGINT,
+                    PRIMARY KEY (symbol, timestamp)
+                );"""
+            )
+            # Limpieza automatica si la DB de Deribit venia del esquema heredado de Binance
+            griegas_cols = self._get_table_columns("griegas")
+            for col in ("highPriceLimit", "lowPriceLimit", "riskFreeInterest"):
+                if col in griegas_cols:
+                    self.con.execute(f'ALTER TABLE griegas DROP COLUMN "{col}";')
+
+            self.con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS block_rfq_trades (
+                    id BIGINT,
+                    timestamp BIGINT,
+                    combo_id VARCHAR,
+                    direction VARCHAR,
+                    amount DOUBLE,
+                    price DOUBLE,
+                    mark_price DOUBLE,
+                    legs VARCHAR,
+                    hedge VARCHAR,
+                    index_prices VARCHAR
+                );"""
+            )
+        else:
+            self.con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS griegas (
+                    symbol VARCHAR,
+                    markPrice DOUBLE,
+                    bidIV DOUBLE,
+                    askIV DOUBLE,
+                    markIV DOUBLE,
+                    delta DOUBLE,
+                    theta DOUBLE,
+                    gamma DOUBLE,
+                    vega DOUBLE,
+                    highPriceLimit DOUBLE,
+                    lowPriceLimit DOUBLE,
+                    riskFreeInterest DOUBLE,
+                    timestamp BIGINT,
+                    PRIMARY KEY (symbol, timestamp)
+                );"""
+            )
 
     def delete_by_expiration(self, table_name: str, expiration: str):
         query = f"DELETE FROM {table_name} WHERE expiration_date = ?;"

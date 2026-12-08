@@ -44,6 +44,91 @@ def _ensure_ingested_log(con: duckdb.DuckDBPyConnection):
     """)
 
 
+def _get_table_columns(con: duckdb.DuckDBPyConnection, table_name: str) -> set[str]:
+    tables = {r[0].lower() for r in con.execute("SHOW TABLES;").fetchall()}
+    if table_name.lower() not in tables:
+        return set()
+    return {r[0] for r in con.execute(f"DESCRIBE {table_name};").fetchall()}
+
+
+def _ensure_deribit_schemas(con: duckdb.DuckDBPyConnection, db_type: str):
+    """
+    Alinea las tablas de Deribit con EXCHANGE_SCHEMAS['deribit'] de core/writer.py
+    evitando columnas forzadas a NULL que solo existen en Binance.
+    """
+    if db_type == "options":
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS block_rfq_trades (
+                id BIGINT,
+                timestamp BIGINT,
+                combo_id VARCHAR,
+                direction VARCHAR,
+                amount DOUBLE,
+                price DOUBLE,
+                mark_price DOUBLE,
+                legs VARCHAR,
+                hedge VARCHAR,
+                index_prices VARCHAR
+            );
+        """)
+        griegas_cols = _get_table_columns(con, "griegas")
+        for col in ("highPriceLimit", "lowPriceLimit", "riskFreeInterest"):
+            if col in griegas_cols:
+                con.execute(f'ALTER TABLE griegas DROP COLUMN "{col}";')
+
+    elif db_type == "futures":
+        # open_interest: elimina ratios L/S exclusivos de Binance sin perder datos
+        oi_cols = _get_table_columns(con, "open_interest")
+        for col in ("ls_ratio_global", "ls_ratio_top_acc", "ls_ratio_top_pos"):
+            if col in oi_cols:
+                con.execute(f'ALTER TABLE open_interest DROP COLUMN "{col}";')
+
+        # trades: añade symbol (recrea limpio si la tabla esta vacia)
+        trades_cols = _get_table_columns(con, "trades")
+        if "symbol" not in trades_cols:
+            if trades_cols:
+                cnt = con.execute("SELECT COUNT(*) FROM trades;").fetchone()[0]
+                if cnt > 0:
+                    raise RuntimeError(
+                        "deribit futures.trades tiene filas con el esquema antiguo (sin 'symbol'). "
+                        "Migra manualmente antes de ingestar."
+                    )
+                con.execute("DROP TABLE trades;")
+            con.execute("""
+                CREATE TABLE trades (
+                    symbol VARCHAR,
+                    price DOUBLE,
+                    qty DOUBLE,
+                    quoteQty DOUBLE,
+                    timestamp BIGINT,
+                    taker INTEGER
+                );
+            """)
+
+        # liquidations: usa esquema nativo de Deribit (symbol, side, liquidation_type, price, qty, quoteQty, timestamp)
+        liq_cols = _get_table_columns(con, "liquidations")
+        if "liquidation_type" not in liq_cols:
+            if liq_cols:
+                cnt = con.execute("SELECT COUNT(*) FROM liquidations;").fetchone()[0]
+                if cnt > 0:
+                    raise RuntimeError(
+                        "deribit futures.liquidations tiene filas con el esquema antiguo. "
+                        "Migra manualmente antes de ingestar."
+                    )
+                con.execute("DROP TABLE liquidations;")
+            con.execute("""
+                CREATE TABLE liquidations (
+                    symbol VARCHAR,
+                    side INTEGER,
+                    liquidation_type VARCHAR,
+                    price DOUBLE,
+                    qty DOUBLE,
+                    quoteQty DOUBLE,
+                    timestamp BIGINT
+                );
+            """)
+
+
 def _open_db(exchange: str, underlying: str, db_type: str):
     os.environ["DATA_DIR"] = os.getenv("DATA_DIR", "data")
     os.environ["EXCHANGE"] = exchange.lower()
@@ -94,10 +179,13 @@ def ingest_directory(exchange: str, import_dir: str | Path) -> tuple[list[Path],
             # 2. Abrir o reutilizar conexion DuckDB
             db_key = (underlying, db_type)
             if db_key not in open_dbs:
-                open_dbs[db_key] = _open_db(exchange, underlying, db_type)
+                db_inst = _open_db(exchange, underlying, db_type)
+                _ensure_ingested_log(db_inst.con)
+                if exchange.lower() == "deribit":
+                    _ensure_deribit_schemas(db_inst.con, db_type)
+                open_dbs[db_key] = db_inst
             db_inst = open_dbs[db_key]
             con = db_inst.con
-            _ensure_ingested_log(con)
 
             # Si ya fue ingestado previamente, lo marcamos como verificado para poder limpiarlo
             already = con.execute(
@@ -112,10 +200,13 @@ def ingest_directory(exchange: str, import_dir: str | Path) -> tuple[list[Path],
                 verified.append(fpath)
                 continue
 
-            # 3. Construir esquema explicito desde DuckDB (evita fallos con nulls de Deribit)
+            # 3. Construir esquema explicito desde DuckDB
             desc = con.execute(f"DESCRIBE {table_name};").fetchall()
             cols_struct = ", ".join(f"'{r[0]}': '{r[1]}'" for r in desc)
             cols_select = ", ".join(f'"{r[0]}"' for r in desc)
+            has_unique_key = any(bool(r[3]) for r in desc)
+            conflict_clause = "ON CONFLICT DO NOTHING" if has_unique_key else ""
+
             safe_path = str(fpath.resolve()).replace("'", "''")
             read_expr = (
                 f"read_json('{safe_path}', format='newline_delimited', "
@@ -136,7 +227,7 @@ def ingest_directory(exchange: str, import_dir: str | Path) -> tuple[list[Path],
                     f"""
                     INSERT INTO {table_name} ({cols_select})
                     SELECT {cols_select} FROM {read_expr}
-                    ON CONFLICT DO NOTHING;
+                    {conflict_clause};
                     """
                 )
                 after = con.execute(f"SELECT COUNT(*) FROM {table_name};").fetchone()[0]
